@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.DS_Store
+*.log
+
+# Root-level model files (duplicates of public/models/)
+/psi_warlord.glb
+/warlord_titan.glb
