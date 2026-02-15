@@ -12,6 +12,9 @@ export interface IInputHandler {
   setFiring(firing: boolean): void;
   cycleTarget(): void;
   summonTroops(): void;
+  enterTacticalMode(): void;
+  exitTacticalMode(): void;
+  isTacticalMode(): boolean;
 }
 
 export class InputManager {
@@ -43,6 +46,18 @@ export class InputManager {
 
   getHandler(): IInputHandler {
     return this.handler;
+  }
+
+  enterTacticalMode(): void {
+    this.handler.enterTacticalMode();
+  }
+
+  exitTacticalMode(): void {
+    this.handler.exitTacticalMode();
+  }
+
+  isTacticalMode(): boolean {
+    return this.handler.isTacticalMode();
   }
 
   dispose(): void {

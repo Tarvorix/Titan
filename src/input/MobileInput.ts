@@ -156,6 +156,15 @@ export class MobileInput implements IInputHandler {
       cycleTargetNext: this.cycleNextTarget,
       cycleTargetPrev: this.cyclePrevTarget,
       summonTroops: this.summonTroopsFlag,
+      lockTarget: false,
+      cycleUnitType: false,
+      // Tactical mode not supported on mobile
+      toggleTactical: false,
+      tacticalMode: false,
+      tacticalClick: null,
+      orderHotkey: null,
+      activateHold: false,
+      activateOvercharge: false,
     };
 
     this.cycleNextTarget = false;
@@ -179,6 +188,18 @@ export class MobileInput implements IInputHandler {
 
   summonTroops(): void {
     this.summonTroopsFlag = true;
+  }
+
+  enterTacticalMode(): void {
+    // Tactical mode not supported on mobile
+  }
+
+  exitTacticalMode(): void {
+    // Tactical mode not supported on mobile
+  }
+
+  isTacticalMode(): boolean {
+    return false;
   }
 
   dispose(): void {

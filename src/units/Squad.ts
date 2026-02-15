@@ -1,6 +1,32 @@
 import * as THREE from 'three';
-import { Targetable, HeightQuery, SquadConfig } from '@/types/index';
+import {
+  Targetable, HeightQuery, SquadConfig, UnitType, OrderType,
+  DEFAULT_MORALE, MAX_MORALE, MORALE_ROUT_THRESHOLD, MORALE_LOW_THRESHOLD,
+  MORALE_REGEN_RATE, MORALE_NEAR_TITAN_REGEN_RATE, MORALE_ROUT_CHANCE_PER_SECOND,
+  DREAD_MORALE_DRAIN_RATE, COURAGE_DAMAGE_MULTIPLIER, COURAGE_DEFENSE_MULTIPLIER,
+} from '@/types/index';
 import { Faction, FACTION_COLORS } from '@/factions/Faction';
+import { OrderSystem, OrderModifiers } from '@/orders/OrderSystem';
+
+/** Per-unit-type color adjustments per faction */
+const UNIT_TYPE_COLORS: Record<UnitType, Record<Faction, number>> = {
+  [UnitType.INFANTRY]: {
+    [Faction.PLAYER]: 0x2244AA,
+    [Faction.ENEMY]: 0x8B7355,
+  },
+  [UnitType.HEAVY_INFANTRY]: {
+    [Faction.PLAYER]: 0x1A3366,
+    [Faction.ENEMY]: 0x664422,
+  },
+  [UnitType.ARMOR]: {
+    [Faction.PLAYER]: 0x335577,
+    [Faction.ENEMY]: 0x665533,
+  },
+  [UnitType.ARTILLERY]: {
+    [Faction.PLAYER]: 0x3A4A5A,
+    [Faction.ENEMY]: 0x5A4A3A,
+  },
+};
 
 export class Squad implements Targetable {
   private static nextId = 0;
@@ -8,6 +34,19 @@ export class Squad implements Targetable {
   private scene: THREE.Scene;
   private faction: Faction;
   private config: SquadConfig;
+  private unitType: UnitType;
+  private assignedLane: string | null = null;
+  private currentOrder: OrderType = OrderType.ATTACK;
+
+  // Morale system
+  private morale: number = DEFAULT_MORALE;
+  private routed = false;
+  private courageBuffActive = false;
+  private nearFriendlyTitan = false;
+
+  // Order indicator visual
+  private orderIndicator: THREE.Mesh;
+  private orderIndicatorMaterial: THREE.MeshBasicMaterial;
 
   // Soldier rendering
   private instancedMesh: THREE.InstancedMesh;
@@ -50,11 +89,15 @@ export class Squad implements Targetable {
     faction: Faction,
     config: SquadConfig,
     getHeightAt: HeightQuery,
+    unitType: UnitType = UnitType.INFANTRY,
+    assignedLane: string | null = null,
   ) {
     this.id = Squad.nextId++;
     this.scene = scene;
     this.faction = faction;
     this.config = config;
+    this.unitType = unitType;
+    this.assignedLane = assignedLane;
     this.position = position.clone();
     this.health = config.maxHealth;
     this.soldierCount = config.maxSoldiers;
@@ -85,10 +128,13 @@ export class Squad implements Targetable {
       config.soldierHeight,
       config.soldierDepth,
     );
+    // Unit type determines color and metalness
+    const unitColor = UNIT_TYPE_COLORS[unitType][faction];
+    const isVehicle = unitType === UnitType.ARMOR || unitType === UnitType.ARTILLERY;
     const soldierMaterial = new THREE.MeshStandardMaterial({
-      color: colors.primary,
-      roughness: 0.8,
-      metalness: faction === Faction.PLAYER ? 0.2 : 0.1,
+      color: unitColor,
+      roughness: isVehicle ? 0.5 : 0.8,
+      metalness: isVehicle ? 0.6 : (faction === Faction.PLAYER ? 0.2 : 0.1),
     });
     this.instancedMesh = new THREE.InstancedMesh(soldierGeometry, soldierMaterial, config.maxSoldiers);
     this.instancedMesh.count = this.soldierCount;
@@ -151,6 +197,18 @@ export class Squad implements Targetable {
     this.healthBarFill.position.y = -4;
     this.indicatorGroup.add(this.healthBarFill);
 
+    // Order indicator pip (small sphere below health bar)
+    const orderGeo = new THREE.SphereGeometry(0.8, 8, 6);
+    this.orderIndicatorMaterial = new THREE.MeshBasicMaterial({
+      color: 0xFF3333, // default ATTACK = red
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+    });
+    this.orderIndicator = new THREE.Mesh(orderGeo, this.orderIndicatorMaterial);
+    this.orderIndicator.position.y = -6;
+    this.indicatorGroup.add(this.orderIndicator);
+
     scene.add(this.indicatorGroup);
   }
 
@@ -168,7 +226,7 @@ export class Squad implements Targetable {
     deltaTime: number,
     hostileSquads: Array<{ takeDamage(amount: number): void; isAlive(): boolean; getPosition(): THREE.Vector3 }>,
     hostileTitanPosition: THREE.Vector3 | null,
-    controlPointPosition: THREE.Vector3 | null,
+    objectivePositions: THREE.Vector3[],
     camera: THREE.PerspectiveCamera,
   ): number {
     if (!this.alive) {
@@ -178,23 +236,39 @@ export class Squad implements Targetable {
       return 0;
     }
 
-    // --- AI: Priority-based target selection ---
-    // Priority 1: Engage nearby hostile squads
-    // Priority 2: March to control point if within 200m
-    // Priority 3: March toward hostile Titan (if any)
+    // --- Morale system ---
+    // Rout check: below threshold, random chance to rout each second
+    if (this.morale < MORALE_ROUT_THRESHOLD && !this.routed) {
+      if (Math.random() < MORALE_ROUT_CHANCE_PER_SECOND * deltaTime) {
+        this.routed = true;
+      }
+    }
+    // Recover from rout when morale rises above low threshold
+    if (this.routed && this.morale > MORALE_LOW_THRESHOLD) {
+      this.routed = false;
+    }
+
+    // --- Order-aware AI ---
+    const mods = OrderSystem.getModifiers(this.routed ? OrderType.RETREAT : this.currentOrder);
+    const effectiveEngagementRange = this.config.engagementRange * mods.engagementRangeMultiplier;
+    // Morale speed penalty: -20% below low threshold
+    const moraleSpeedMultiplier = this.morale < MORALE_LOW_THRESHOLD ? 0.8 : 1.0;
+    const effectiveMoveSpeed = this.config.moveSpeed * mods.moveSpeedMultiplier * moraleSpeedMultiplier;
 
     let moveTarget: THREE.Vector3 | null = null;
     let attackingSquad = false;
     let nearestHostile: { takeDamage(amount: number): void; isAlive(): boolean; getPosition(): THREE.Vector3 } | null = null;
     let nearestHostileDist = Infinity;
 
-    // Check for nearby hostile squads
-    for (const hostile of hostileSquads) {
-      if (!hostile.isAlive()) continue;
-      const dist = this.position.distanceTo(hostile.getPosition());
-      if (dist < nearestHostileDist && dist <= this.config.engagementRange) {
-        nearestHostileDist = dist;
-        nearestHostile = hostile;
+    // Check for nearby hostile squads (only if order allows engagement)
+    if (mods.shouldEngage) {
+      for (const hostile of hostileSquads) {
+        if (!hostile.isAlive()) continue;
+        const dist = this.position.distanceTo(hostile.getPosition());
+        if (dist < nearestHostileDist && dist <= effectiveEngagementRange) {
+          nearestHostileDist = dist;
+          nearestHostile = hostile;
+        }
       }
     }
 
@@ -202,29 +276,41 @@ export class Squad implements Targetable {
       // Priority 1: Engage the nearest hostile squad
       moveTarget = nearestHostile.getPosition();
       attackingSquad = true;
-    } else if (controlPointPosition) {
-      // Priority 2: March toward control point if within 200m
-      const distToCP = this.position.distanceTo(controlPointPosition);
-      if (distToCP <= 200) {
-        moveTarget = controlPointPosition;
+    } else if (mods.shouldRetreat) {
+      // RETREAT: move toward own base position (z=-400 for player, z=+400 for enemy)
+      const retreatZ = this.faction === Faction.PLAYER ? -400 : 400;
+      moveTarget = this.tempDirection.set(this.position.x, 0, retreatZ);
+    } else if (mods.shouldAdvance && objectivePositions.length > 0) {
+      // ATTACK/SCOUT: March toward nearest objective if within 200m
+      let nearestObjDist = Infinity;
+      let nearestObj: THREE.Vector3 | null = null;
+      for (const objPos of objectivePositions) {
+        const dist = this.position.distanceTo(objPos);
+        if (dist < nearestObjDist) {
+          nearestObjDist = dist;
+          nearestObj = objPos;
+        }
+      }
+      if (nearestObj && nearestObjDist <= 200) {
+        moveTarget = nearestObj;
       }
     }
 
-    // Priority 3: Fall through to hostile Titan
-    if (!moveTarget && hostileTitanPosition) {
+    // Priority 3: Fall through to hostile Titan (only if advancing)
+    if (!moveTarget && mods.shouldAdvance && hostileTitanPosition) {
       moveTarget = hostileTitanPosition;
     }
 
-    // Movement toward selected target
-    if (moveTarget) {
+    // Movement toward selected target (speed modified by order)
+    if (moveTarget && effectiveMoveSpeed > 0) {
       const distToTarget = this.position.distanceTo(moveTarget);
-      const effectiveRange = attackingSquad ? this.config.attackRange * 0.8 : this.config.attackRange;
+      const stopRange = attackingSquad ? this.config.attackRange * 0.8 : 5;
 
-      if (distToTarget > (attackingSquad ? effectiveRange : 5)) {
+      if (distToTarget > stopRange) {
         this.tempDirection.subVectors(moveTarget, this.position).normalize();
         this.tempDirection.y = 0;
         this.tempDirection.normalize();
-        this.position.addScaledVector(this.tempDirection, this.config.moveSpeed * deltaTime);
+        this.position.addScaledVector(this.tempDirection, effectiveMoveSpeed * deltaTime);
       }
     }
 
@@ -282,21 +368,38 @@ export class Squad implements Targetable {
     this.attackTimer -= deltaTime;
 
     if (this.attackTimer <= 0) {
+      // Courage buff: +30% damage output
+      const damageMultiplier = this.courageBuffActive ? COURAGE_DAMAGE_MULTIPLIER : 1.0;
+
       if (attackingSquad && nearestHostile && nearestHostileDist <= this.config.attackRange) {
         // Attack the hostile squad directly
-        nearestHostile.takeDamage(this.config.attackDamage);
+        nearestHostile.takeDamage(this.config.attackDamage * damageMultiplier);
         this.attackTimer = this.config.attackCooldown;
         this.triggerMuzzleFlash();
       } else if (!attackingSquad && hostileTitanPosition) {
         const distToTitan = this.position.distanceTo(hostileTitanPosition);
         if (distToTitan <= this.config.attackRange) {
           // Attack the Titan — return damage dealt
-          titanDamageDealt = this.config.attackDamage;
+          titanDamageDealt = this.config.attackDamage * damageMultiplier;
           this.attackTimer = this.config.attackCooldown;
           this.triggerMuzzleFlash();
         }
       }
     }
+
+    // --- Morale regeneration ---
+    // Natural regen: +5/sec base, +10/sec if near own Titan
+    // Order modifiers affect regen rate (e.g., RETREAT = x2, DEFEND = x1.5)
+    const baseRegenRate = this.nearFriendlyTitan ? MORALE_NEAR_TITAN_REGEN_RATE : MORALE_REGEN_RATE;
+    const moraleRegenRate = baseRegenRate * mods.moraleRegenMultiplier;
+    if (!this.courageBuffActive) {
+      // Courage buff locks morale at MAX, so only regen if not under courage
+      this.morale = Math.min(MAX_MORALE, this.morale + moraleRegenRate * deltaTime);
+    }
+
+    // Reset per-frame aura buff flags
+    this.courageBuffActive = false;
+    this.nearFriendlyTitan = false;
 
     return titanDamageDealt;
   }
@@ -321,6 +424,7 @@ export class Squad implements Targetable {
     (this.diamondMesh.material as THREE.MeshBasicMaterial).opacity = 0.85 * opacity;
     (this.healthBarFill.material as THREE.MeshBasicMaterial).opacity = 0.9 * opacity;
     (this.healthBarBg.material as THREE.MeshBasicMaterial).opacity = 0.7 * opacity;
+    this.orderIndicatorMaterial.opacity = 0.9 * opacity;
 
     if (this.destroyTimer >= 1.0) {
       this.cleanup();
@@ -352,7 +456,9 @@ export class Squad implements Targetable {
   takeDamage(amount: number): void {
     if (!this.alive) return;
 
-    this.health -= amount;
+    // Courage buff: take 30% less damage (multiply by 0.7)
+    const effectiveAmount = this.courageBuffActive ? amount * COURAGE_DEFENSE_MULTIPLIER : amount;
+    this.health -= effectiveAmount;
 
     // Remove soldiers proportionally to damage
     const healthRatio = Math.max(0, this.health / this.config.maxHealth);
@@ -408,5 +514,75 @@ export class Squad implements Targetable {
 
   getFaction(): Faction {
     return this.faction;
+  }
+
+  getUnitType(): UnitType {
+    return this.unitType;
+  }
+
+  getAssignedLane(): string | null {
+    return this.assignedLane;
+  }
+
+  setAssignedLane(laneId: string | null): void {
+    this.assignedLane = laneId;
+  }
+
+  getOrder(): OrderType {
+    return this.currentOrder;
+  }
+
+  // --- Morale & Aura methods ---
+
+  getMorale(): number {
+    return this.morale;
+  }
+
+  isRouted(): boolean {
+    return this.routed;
+  }
+
+  /**
+   * Called by GameEngine each frame for player squads within enemy Psi-Titan's Dread aura.
+   * Drains morale at DREAD_MORALE_DRAIN_RATE per second.
+   */
+  applyDreadAura(deltaTime: number): void {
+    this.morale = Math.max(0, this.morale - DREAD_MORALE_DRAIN_RATE * deltaTime);
+  }
+
+  /**
+   * Called by GameEngine each frame for enemy squads within enemy Psi-Titan's Courage aura.
+   * Locks morale at 100, grants +30% damage and +30% defense for this frame.
+   */
+  applyCourageAura(_deltaTime: number): void {
+    this.courageBuffActive = true;
+    this.morale = MAX_MORALE;
+  }
+
+  /**
+   * Called by GameEngine each frame to indicate whether this squad is near its own Titan.
+   * Affects morale regeneration rate.
+   */
+  setNearFriendlyTitan(near: boolean): void {
+    this.nearFriendlyTitan = near;
+  }
+
+  setOrder(order: OrderType): void {
+    this.currentOrder = order;
+    // Update order indicator color
+    switch (order) {
+      case OrderType.SCOUT:
+        this.orderIndicatorMaterial.color.setHex(0xFFCC00); // yellow
+        break;
+      case OrderType.ATTACK:
+        this.orderIndicatorMaterial.color.setHex(0xFF3333); // red
+        break;
+      case OrderType.DEFEND:
+        this.orderIndicatorMaterial.color.setHex(0x4488FF); // blue
+        break;
+      case OrderType.RETREAT:
+        this.orderIndicatorMaterial.color.setHex(0xFFFFFF); // white
+        break;
+    }
   }
 }

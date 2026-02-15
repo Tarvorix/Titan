@@ -1,5 +1,15 @@
 import * as THREE from 'three';
-import { InputState, HeightQuery } from '@/types/index';
+import {
+  InputState,
+  HeightQuery,
+  LEFT_LANE_X,
+  RIGHT_LANE_X,
+  LANE_HALF_WIDTH,
+  BASE_HALF_WIDTH,
+  BASE_HALF_DEPTH,
+  PLAYER_BASE_Z,
+  ENEMY_BASE_Z,
+} from '@/types/index';
 import { TitanModel } from '@/titan/TitanModel';
 import { degToRad } from '@/utils/MathUtils';
 
@@ -40,6 +50,77 @@ export class TitanController {
     return Math.max(-maxTurn, Math.min(maxTurn, angleDiff));
   }
 
+  /**
+   * Check if a position is inside a valid area (lane corridor or base rectangle).
+   * Hard constraint — Titans physically cannot move outside these areas.
+   */
+  private isInValidArea(x: number, z: number): boolean {
+    // Inside a lane corridor?
+    const distToLeftLane = Math.abs(x - LEFT_LANE_X);
+    const distToRightLane = Math.abs(x - RIGHT_LANE_X);
+    const distToNearestLane = Math.min(distToLeftLane, distToRightLane);
+    if (distToNearestLane <= LANE_HALF_WIDTH) {
+      return true;
+    }
+
+    // Inside player base rectangle?
+    if (Math.abs(x) <= BASE_HALF_WIDTH && Math.abs(z - PLAYER_BASE_Z) <= BASE_HALF_DEPTH) {
+      return true;
+    }
+
+    // Inside enemy base rectangle?
+    if (Math.abs(x) <= BASE_HALF_WIDTH && Math.abs(z - ENEMY_BASE_Z) <= BASE_HALF_DEPTH) {
+      return true;
+    }
+
+    return false;
+  }
+
+  /**
+   * Get the nearest valid clamp target position for a point outside valid areas.
+   * Returns the target point but does NOT snap — used by soft push.
+   */
+  private getClampTarget(x: number, z: number): { x: number; z: number } {
+    if (this.isInValidArea(x, z)) {
+      return { x, z };
+    }
+
+    // Find nearest valid x: snap to closest lane edge
+    const leftLaneDist = Math.abs(x - LEFT_LANE_X);
+    const rightLaneDist = Math.abs(x - RIGHT_LANE_X);
+
+    let clampedX: number;
+    if (leftLaneDist <= rightLaneDist) {
+      // Snap to left lane
+      clampedX = LEFT_LANE_X + Math.sign(x - LEFT_LANE_X) * Math.min(leftLaneDist, LANE_HALF_WIDTH);
+    } else {
+      // Snap to right lane
+      clampedX = RIGHT_LANE_X + Math.sign(x - RIGHT_LANE_X) * Math.min(rightLaneDist, LANE_HALF_WIDTH);
+    }
+
+    // Check if clamped x puts us in a base
+    if (Math.abs(clampedX) <= BASE_HALF_WIDTH) {
+      if (Math.abs(z - PLAYER_BASE_Z) <= BASE_HALF_DEPTH) return { x: clampedX, z };
+      if (Math.abs(z - ENEMY_BASE_Z) <= BASE_HALF_DEPTH) return { x: clampedX, z };
+    }
+
+    return { x: clampedX, z };
+  }
+
+  /**
+   * Soft push toward the nearest valid area instead of snapping instantly.
+   * Uses exponential spring force to gradually nudge position back in-bounds.
+   */
+  private softClampToValidArea(deltaTime: number): void {
+    if (this.isInValidArea(this.position.x, this.position.z)) return;
+
+    const clamped = this.getClampTarget(this.position.x, this.position.z);
+    const pushStrength = 10.0; // How quickly to push back (higher = faster)
+    const factor = 1 - Math.exp(-pushStrength * deltaTime);
+    this.position.x += (clamped.x - this.position.x) * factor;
+    this.position.z += (clamped.z - this.position.z) * factor;
+  }
+
   update(inputState: InputState, deltaTime: number): void {
     // Compute movement direction from input
     const moveDir = new THREE.Vector3();
@@ -66,6 +147,9 @@ export class TitanController {
       // Clamp to map bounds
       this.position.x = Math.max(-this.mapHalfSize, Math.min(this.mapHalfSize, this.position.x));
       this.position.z = Math.max(-this.mapHalfSize, Math.min(this.mapHalfSize, this.position.z));
+
+      // Soft push back into valid areas (lanes + bases) — avoids jitter
+      this.softClampToValidArea(deltaTime);
 
       // Angle between movement direction and current body heading
       const moveRelative = this.normalizeAngle(moveAngle - this.heading);

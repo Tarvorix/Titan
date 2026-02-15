@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { InputState, WeaponGroup, WEAPON_GROUPS, Targetable, HeightQuery } from '@/types/index';
+import { InputState, WeaponGroup, WEAPON_GROUPS, Targetable, HeightQuery, OVERCHARGE_DAMAGE_MULTIPLIER } from '@/types/index';
 import { TitanModel } from '@/titan/TitanModel';
 import { ProjectilePool } from '@/weapons/ProjectilePool';
 import { BeamEffectPool } from '@/weapons/BeamEffect';
@@ -117,6 +117,9 @@ export class WeaponSystem {
   // Terrain height query for aim point adjustment
   private getHeightAt: HeightQuery | null = null;
 
+  // Overcharge ability integration
+  private overchargeActive = false;
+
   // Max firing arc: ±30° waist + ±20° arm swing = ±50° from body heading
   private readonly maxFiringArc = 50 * (Math.PI / 180);
 
@@ -154,6 +157,10 @@ export class WeaponSystem {
     this.getHeightAt = getHeightAt;
   }
 
+  setOverchargeActive(active: boolean): void {
+    this.overchargeActive = active;
+  }
+
   update(inputState: InputState, deltaTime: number, titanHeading: number): void {
     this.titanHeading = titanHeading;
 
@@ -162,12 +169,17 @@ export class WeaponSystem {
       this.cooldowns[group] = Math.max(0, this.cooldowns[group] - deltaTime);
     }
 
-    // Fire if button pressed and cooldown ready
+    // Fire if button pressed and cooldown ready (Overcharge bypasses cooldowns)
     if (inputState.fire) {
       const group = inputState.selectedWeaponGroup;
-      if (this.cooldowns[group] <= 0) {
+      if (this.overchargeActive || this.cooldowns[group] <= 0) {
         this.fireGroup(group);
-        this.cooldowns[group] = WEAPON_GROUPS[group].cooldown;
+        if (this.overchargeActive) {
+          // During overcharge, use a minimal cooldown for rapid fire
+          this.cooldowns[group] = 0.1;
+        } else {
+          this.cooldowns[group] = WEAPON_GROUPS[group].cooldown;
+        }
       }
     }
 
@@ -225,16 +237,17 @@ export class WeaponSystem {
   private fireGroup(group: WeaponGroup): void {
     const config = WEAPON_GROUPS[group];
     const muzzles = this.titanModel.getMuzzles();
+    const damageMultiplier = this.overchargeActive ? OVERCHARGE_DAMAGE_MULTIPLIER : 1.0;
 
     // All projectiles/beams converge on the point under the crosshair
     const aimPoint = this.getAimPoint();
 
     if (config.isBeam) {
       // Hitscan beam weapon: instant hit, no travel time
-      this.fireBeamGroup(config, muzzles, aimPoint);
+      this.fireBeamGroup(config, muzzles, aimPoint, damageMultiplier);
     } else {
       // Projectile weapon: traditional ballistic
-      this.fireProjectileGroup(config, muzzles, aimPoint);
+      this.fireProjectileGroup(config, muzzles, aimPoint, damageMultiplier);
     }
   }
 
@@ -242,6 +255,7 @@ export class WeaponSystem {
     config: typeof WEAPON_GROUPS[WeaponGroup],
     muzzles: MuzzleRefs,
     aimPoint: THREE.Vector3,
+    damageMultiplier: number = 1.0,
   ): void {
     for (const muzzleName of config.muzzles) {
       const muzzle = muzzles[muzzleName as keyof MuzzleRefs];
@@ -278,7 +292,10 @@ export class WeaponSystem {
             .multiplyScalar(projLength)
             .add(this.tempOrigin);
 
-          const perpDist = closestOnBeam.distanceTo(targetPos);
+          // Use 2D XZ perpendicular distance (ignores Y offset for tall targets)
+          const pdx = closestOnBeam.x - targetPos.x;
+          const pdz = closestOnBeam.z - targetPos.z;
+          const perpDist = Math.sqrt(pdx * pdx + pdz * pdz);
 
           // Hit if within target radius + beam thickness tolerance
           if (perpDist <= targetRadius + 1.5) {
@@ -289,9 +306,9 @@ export class WeaponSystem {
         }
       }
 
-      // Apply hitscan damage directly
+      // Apply hitscan damage directly (with overcharge multiplier)
       if (hitTarget) {
-        hitTarget.takeDamage(config.damage);
+        hitTarget.takeDamage(config.damage * damageMultiplier);
       }
 
       // Show beam visual from muzzle to hit point
@@ -306,6 +323,7 @@ export class WeaponSystem {
     config: typeof WEAPON_GROUPS[WeaponGroup],
     muzzles: MuzzleRefs,
     aimPoint: THREE.Vector3,
+    damageMultiplier: number = 1.0,
   ): void {
     for (const muzzleName of config.muzzles) {
       const muzzle = muzzles[muzzleName as keyof MuzzleRefs];
@@ -321,7 +339,7 @@ export class WeaponSystem {
         this.tempOrigin.clone(),
         velocity,
         5, // lifetime in seconds
-        config.damage,
+        config.damage * damageMultiplier,
         config.projectileColor,
         config.projectileScale,
       );

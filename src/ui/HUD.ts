@@ -1,4 +1,4 @@
-import { WeaponGroup, WEAPON_GROUPS, ControlPointOwner } from '@/types/index';
+import { WeaponGroup, WEAPON_GROUPS, ControlPointOwner, VP_TO_WIN, UnitType, UNIT_TYPE_CONFIGS } from '@/types/index';
 
 export class HUD {
   private overlay: HTMLDivElement;
@@ -21,18 +21,40 @@ export class HUD {
   // Infantry counter
   private infantryCounter: HTMLDivElement;
 
-  // Control point display
-  private controlPointPanel: HTMLDivElement;
-  private controlPointLabel: HTMLDivElement;
-  private controlPointBarFill: HTMLDivElement;
-  private controlPointBarMarker: HTMLDivElement;
-  private controlPointStatus: HTMLDivElement;
+  // Nexus display (two lanes)
+  private nexusPanel: HTMLDivElement;
+  private leftNexusBarMarker: HTMLDivElement;
+  private leftNexusStatus: HTMLDivElement;
+  private rightNexusBarMarker: HTMLDivElement;
+  private rightNexusStatus: HTMLDivElement;
 
   // Friendly troops panel
   private friendlyTroopsPanel: HTMLDivElement;
   private friendlyTroopsCount: HTMLDivElement;
   private summonCooldownBarFill: HTMLDivElement;
   private summonReadyLabel: HTMLDivElement;
+
+  // Ability panel
+  private abilityPanel: HTMLDivElement;
+  private holdSlot: HTMLDivElement;
+  private holdCooldownBar: HTMLDivElement;
+  private holdStatusLabel: HTMLDivElement;
+  private overchargeSlot: HTMLDivElement;
+  private overchargeCooldownBar: HTMLDivElement;
+  private overchargeStatusLabel: HTMLDivElement;
+
+  // Resource display
+  private resourceDisplay: HTMLDivElement;
+
+  // Victory Points tracker
+  private vpPanel: HTMLDivElement;
+  private playerVPBar: HTMLDivElement;
+  private enemyVPBar: HTMLDivElement;
+  private vpLabel: HTMLDivElement;
+
+  // Deploy type indicator
+  private deployTypeLabel: HTMLDivElement;
+  private orderHintLabel: HTMLDivElement;
 
   // Enemy Titan boss bar
   private enemyTitanPanel: HTMLDivElement;
@@ -292,9 +314,9 @@ export class HUD {
     `;
     this.overlay.appendChild(this.infantryCounter);
 
-    // Control Point panel (top-right, below infantry counter)
-    this.controlPointPanel = document.createElement('div');
-    this.controlPointPanel.style.cssText = `
+    // Nexus panel (top-right, below infantry counter) — two lane nexuses
+    this.nexusPanel = document.createElement('div');
+    this.nexusPanel.style.cssText = `
       position: absolute;
       top: 50px;
       right: 20px;
@@ -306,47 +328,35 @@ export class HUD {
       pointer-events: none;
     `;
 
-    this.controlPointLabel = document.createElement('div');
-    this.controlPointLabel.style.cssText = `
+    // --- LEFT NEXUS ---
+    const leftNexusLabel = document.createElement('div');
+    leftNexusLabel.style.cssText = `
       color: #FFD700;
-      font-size: 11px;
+      font-size: 10px;
       letter-spacing: 2px;
-      margin-bottom: 4px;
+      margin-bottom: 3px;
       text-shadow: 0 0 6px rgba(0, 0, 0, 0.8);
       text-align: center;
     `;
-    this.controlPointLabel.textContent = 'CONTROL POINT';
-    this.controlPointPanel.appendChild(this.controlPointLabel);
+    leftNexusLabel.textContent = 'LEFT NEXUS';
+    this.nexusPanel.appendChild(leftNexusLabel);
 
-    // Capture progress bar container
-    const cpBarContainer = document.createElement('div');
-    cpBarContainer.style.cssText = `
+    const leftBarContainer = document.createElement('div');
+    leftBarContainer.style.cssText = `
       width: 100%;
-      height: 10px;
+      height: 8px;
       background: linear-gradient(to right, rgba(255, 50, 50, 0.3), rgba(255, 255, 255, 0.2), rgba(68, 136, 255, 0.3));
-      border-radius: 5px;
+      border-radius: 4px;
       overflow: visible;
-      margin-bottom: 4px;
+      margin-bottom: 2px;
       position: relative;
       border: 1px solid rgba(255, 255, 255, 0.15);
     `;
 
-    this.controlPointBarFill = document.createElement('div');
-    this.controlPointBarFill.style.cssText = `
-      width: 100%;
-      height: 100%;
-      border-radius: 5px;
-      position: absolute;
-      top: 0;
-      left: 0;
-    `;
-    cpBarContainer.appendChild(this.controlPointBarFill);
-
-    // Progress marker (small indicator that moves along the bar)
-    this.controlPointBarMarker = document.createElement('div');
-    this.controlPointBarMarker.style.cssText = `
+    this.leftNexusBarMarker = document.createElement('div');
+    this.leftNexusBarMarker.style.cssText = `
       width: 4px;
-      height: 16px;
+      height: 14px;
       background: #FFFFFF;
       border-radius: 2px;
       position: absolute;
@@ -355,21 +365,73 @@ export class HUD {
       transform: translateX(-50%);
       box-shadow: 0 0 4px rgba(255, 255, 255, 0.8);
     `;
-    cpBarContainer.appendChild(this.controlPointBarMarker);
-    this.controlPointPanel.appendChild(cpBarContainer);
+    leftBarContainer.appendChild(this.leftNexusBarMarker);
+    this.nexusPanel.appendChild(leftBarContainer);
 
-    this.controlPointStatus = document.createElement('div');
-    this.controlPointStatus.style.cssText = `
+    this.leftNexusStatus = document.createElement('div');
+    this.leftNexusStatus.style.cssText = `
       color: #AAAAAA;
+      font-size: 9px;
+      letter-spacing: 2px;
+      text-align: center;
+      text-shadow: 0 0 6px rgba(0, 0, 0, 0.8);
+      margin-bottom: 8px;
+    `;
+    this.leftNexusStatus.textContent = 'NEUTRAL';
+    this.nexusPanel.appendChild(this.leftNexusStatus);
+
+    // --- RIGHT NEXUS ---
+    const rightNexusLabel = document.createElement('div');
+    rightNexusLabel.style.cssText = `
+      color: #FFD700;
       font-size: 10px;
+      letter-spacing: 2px;
+      margin-bottom: 3px;
+      text-shadow: 0 0 6px rgba(0, 0, 0, 0.8);
+      text-align: center;
+    `;
+    rightNexusLabel.textContent = 'RIGHT NEXUS';
+    this.nexusPanel.appendChild(rightNexusLabel);
+
+    const rightBarContainer = document.createElement('div');
+    rightBarContainer.style.cssText = `
+      width: 100%;
+      height: 8px;
+      background: linear-gradient(to right, rgba(255, 50, 50, 0.3), rgba(255, 255, 255, 0.2), rgba(68, 136, 255, 0.3));
+      border-radius: 4px;
+      overflow: visible;
+      margin-bottom: 2px;
+      position: relative;
+      border: 1px solid rgba(255, 255, 255, 0.15);
+    `;
+
+    this.rightNexusBarMarker = document.createElement('div');
+    this.rightNexusBarMarker.style.cssText = `
+      width: 4px;
+      height: 14px;
+      background: #FFFFFF;
+      border-radius: 2px;
+      position: absolute;
+      top: -3px;
+      left: 50%;
+      transform: translateX(-50%);
+      box-shadow: 0 0 4px rgba(255, 255, 255, 0.8);
+    `;
+    rightBarContainer.appendChild(this.rightNexusBarMarker);
+    this.nexusPanel.appendChild(rightBarContainer);
+
+    this.rightNexusStatus = document.createElement('div');
+    this.rightNexusStatus.style.cssText = `
+      color: #AAAAAA;
+      font-size: 9px;
       letter-spacing: 2px;
       text-align: center;
       text-shadow: 0 0 6px rgba(0, 0, 0, 0.8);
     `;
-    this.controlPointStatus.textContent = 'NEUTRAL';
-    this.controlPointPanel.appendChild(this.controlPointStatus);
+    this.rightNexusStatus.textContent = 'NEUTRAL';
+    this.nexusPanel.appendChild(this.rightNexusStatus);
 
-    this.overlay.appendChild(this.controlPointPanel);
+    this.overlay.appendChild(this.nexusPanel);
 
     // Friendly Troops panel (bottom-left)
     this.friendlyTroopsPanel = document.createElement('div');
@@ -428,13 +490,269 @@ export class HUD {
     this.summonReadyLabel.textContent = '[F] DEPLOY - READY';
     this.friendlyTroopsPanel.appendChild(this.summonReadyLabel);
 
+    // Deploy type indicator (shows selected unit type + cost)
+    this.deployTypeLabel = document.createElement('div');
+    this.deployTypeLabel.style.cssText = `
+      color: #FFD700;
+      font-size: 10px;
+      letter-spacing: 1px;
+      margin-top: 4px;
+      text-shadow: 0 0 6px rgba(0, 0, 0, 0.8);
+    `;
+    this.deployTypeLabel.textContent = '[G] INFANTRY - 25R';
+    this.friendlyTroopsPanel.appendChild(this.deployTypeLabel);
+
+    // Order hint
+    this.orderHintLabel = document.createElement('div');
+    this.orderHintLabel.style.cssText = `
+      color: rgba(255, 215, 0, 0.5);
+      font-size: 9px;
+      letter-spacing: 1px;
+      margin-top: 4px;
+      text-shadow: 0 0 6px rgba(0, 0, 0, 0.8);
+    `;
+    this.orderHintLabel.textContent = 'CTRL+1-4: ORDERS';
+    this.friendlyTroopsPanel.appendChild(this.orderHintLabel);
+
     this.overlay.appendChild(this.friendlyTroopsPanel);
 
-    // Enemy Titan boss bar (top-center)
+    // Ability panel (bottom-center, left of weapon bar)
+    this.abilityPanel = document.createElement('div');
+    this.abilityPanel.style.cssText = `
+      position: absolute;
+      bottom: 30px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      gap: 10px;
+      margin-left: -370px;
+    `;
+
+    // Hold ability slot
+    this.holdSlot = document.createElement('div');
+    this.holdSlot.style.cssText = `
+      width: 80px;
+      padding: 6px 8px;
+      background: rgba(0, 0, 0, 0.6);
+      border: 1px solid rgba(68, 136, 255, 0.3);
+      border-radius: 4px;
+      text-align: center;
+    `;
+
+    const holdLabel = document.createElement('div');
+    holdLabel.style.cssText = `
+      color: #4488FF;
+      font-size: 10px;
+      letter-spacing: 1px;
+      margin-bottom: 3px;
+    `;
+    holdLabel.textContent = '[V] HOLD';
+    this.holdSlot.appendChild(holdLabel);
+
+    const holdBarContainer = document.createElement('div');
+    holdBarContainer.style.cssText = `
+      width: 100%;
+      height: 3px;
+      background: rgba(255, 255, 255, 0.1);
+      border-radius: 2px;
+      overflow: hidden;
+      margin-bottom: 2px;
+    `;
+    this.holdCooldownBar = document.createElement('div');
+    this.holdCooldownBar.style.cssText = `
+      width: 100%;
+      height: 100%;
+      background: #4488FF;
+      transition: width 0.1s linear;
+    `;
+    holdBarContainer.appendChild(this.holdCooldownBar);
+    this.holdSlot.appendChild(holdBarContainer);
+
+    this.holdStatusLabel = document.createElement('div');
+    this.holdStatusLabel.style.cssText = `
+      color: #4488FF;
+      font-size: 9px;
+      letter-spacing: 1px;
+    `;
+    this.holdStatusLabel.textContent = 'READY';
+    this.holdSlot.appendChild(this.holdStatusLabel);
+
+    this.abilityPanel.appendChild(this.holdSlot);
+
+    // Overcharge ability slot
+    this.overchargeSlot = document.createElement('div');
+    this.overchargeSlot.style.cssText = `
+      width: 80px;
+      padding: 6px 8px;
+      background: rgba(0, 0, 0, 0.6);
+      border: 1px solid rgba(255, 140, 0, 0.3);
+      border-radius: 4px;
+      text-align: center;
+    `;
+
+    const overchargeLabel = document.createElement('div');
+    overchargeLabel.style.cssText = `
+      color: #FF8C00;
+      font-size: 10px;
+      letter-spacing: 1px;
+      margin-bottom: 3px;
+    `;
+    overchargeLabel.textContent = '[B] CHARGE';
+    this.overchargeSlot.appendChild(overchargeLabel);
+
+    const overchargeBarContainer = document.createElement('div');
+    overchargeBarContainer.style.cssText = `
+      width: 100%;
+      height: 3px;
+      background: rgba(255, 255, 255, 0.1);
+      border-radius: 2px;
+      overflow: hidden;
+      margin-bottom: 2px;
+    `;
+    this.overchargeCooldownBar = document.createElement('div');
+    this.overchargeCooldownBar.style.cssText = `
+      width: 100%;
+      height: 100%;
+      background: #FF8C00;
+      transition: width 0.1s linear;
+    `;
+    overchargeBarContainer.appendChild(this.overchargeCooldownBar);
+    this.overchargeSlot.appendChild(overchargeBarContainer);
+
+    this.overchargeStatusLabel = document.createElement('div');
+    this.overchargeStatusLabel.style.cssText = `
+      color: #FF8C00;
+      font-size: 9px;
+      letter-spacing: 1px;
+    `;
+    this.overchargeStatusLabel.textContent = 'READY';
+    this.overchargeSlot.appendChild(this.overchargeStatusLabel);
+
+    this.abilityPanel.appendChild(this.overchargeSlot);
+    this.overlay.appendChild(this.abilityPanel);
+
+    // Resource display (top-right, above infantry counter)
+    this.resourceDisplay = document.createElement('div');
+    this.resourceDisplay.style.cssText = `
+      position: absolute;
+      top: 20px;
+      right: 230px;
+      color: #FFD700;
+      font-size: 14px;
+      letter-spacing: 2px;
+      text-shadow: 0 0 6px rgba(0, 0, 0, 0.8), 0 0 2px rgba(0, 0, 0, 1);
+      pointer-events: none;
+    `;
+    this.resourceDisplay.textContent = 'RESOURCES: 50';
+    this.overlay.appendChild(this.resourceDisplay);
+
+    // Victory Points tracker (top-center, above enemy Titan panel)
+    this.vpPanel = document.createElement('div');
+    this.vpPanel.style.cssText = `
+      position: absolute;
+      top: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(0, 0, 0, 0.6);
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      border-radius: 4px;
+      padding: 4px 12px;
+      min-width: 300px;
+      pointer-events: none;
+      text-align: center;
+    `;
+
+    this.vpLabel = document.createElement('div');
+    this.vpLabel.style.cssText = `
+      color: #FFD700;
+      font-size: 10px;
+      letter-spacing: 2px;
+      margin-bottom: 3px;
+      text-shadow: 0 0 4px rgba(0, 0, 0, 0.8);
+    `;
+    this.vpLabel.textContent = 'VICTORY POINTS';
+    this.vpPanel.appendChild(this.vpLabel);
+
+    const vpBarWrapper = document.createElement('div');
+    vpBarWrapper.style.cssText = `
+      display: flex;
+      gap: 4px;
+      align-items: center;
+    `;
+
+    const playerVPLabel = document.createElement('div');
+    playerVPLabel.style.cssText = `
+      color: #4488FF;
+      font-size: 9px;
+      letter-spacing: 1px;
+      width: 25px;
+      text-align: right;
+    `;
+    playerVPLabel.textContent = '0';
+    vpBarWrapper.appendChild(playerVPLabel);
+
+    const vpBarContainer = document.createElement('div');
+    vpBarContainer.style.cssText = `
+      flex: 1;
+      height: 6px;
+      background: rgba(255, 255, 255, 0.1);
+      border-radius: 3px;
+      overflow: hidden;
+      display: flex;
+      position: relative;
+    `;
+
+    this.playerVPBar = document.createElement('div');
+    this.playerVPBar.style.cssText = `
+      width: 0%;
+      height: 100%;
+      background: #4488FF;
+      transition: width 0.3s linear;
+      border-radius: 3px 0 0 3px;
+    `;
+    vpBarContainer.appendChild(this.playerVPBar);
+
+    // Spacer in the middle
+    const vpSpacer = document.createElement('div');
+    vpSpacer.style.cssText = `
+      flex: 1;
+    `;
+    vpBarContainer.appendChild(vpSpacer);
+
+    this.enemyVPBar = document.createElement('div');
+    this.enemyVPBar.style.cssText = `
+      width: 0%;
+      height: 100%;
+      background: #FF3333;
+      transition: width 0.3s linear;
+      border-radius: 0 3px 3px 0;
+      position: absolute;
+      right: 0;
+      top: 0;
+    `;
+    vpBarContainer.appendChild(this.enemyVPBar);
+
+    vpBarWrapper.appendChild(vpBarContainer);
+
+    const enemyVPLabel = document.createElement('div');
+    enemyVPLabel.style.cssText = `
+      color: #FF3333;
+      font-size: 9px;
+      letter-spacing: 1px;
+      width: 25px;
+      text-align: left;
+    `;
+    enemyVPLabel.textContent = '0';
+    vpBarWrapper.appendChild(enemyVPLabel);
+
+    this.vpPanel.appendChild(vpBarWrapper);
+    this.overlay.appendChild(this.vpPanel);
+
+    // Enemy Titan boss bar (top-center, below VP tracker)
     this.enemyTitanPanel = document.createElement('div');
     this.enemyTitanPanel.style.cssText = `
       position: absolute;
-      top: 10px;
+      top: 55px;
       left: 50%;
       transform: translateX(-50%);
       background: rgba(0, 0, 0, 0.7);
@@ -630,54 +948,81 @@ export class HUD {
     this.infantryCounter.textContent = `ENEMY FORCES: ${active} / ${total}`;
   }
 
-  updateControlPoint(
+  updateNexusStatus(
+    leftProgress: number,
+    leftOwner: ControlPointOwner,
+    leftContested: boolean,
+    rightProgress: number,
+    rightOwner: ControlPointOwner,
+    rightContested: boolean,
+  ): void {
+    // Update left nexus
+    this.updateNexusMarker(this.leftNexusBarMarker, this.leftNexusStatus, leftProgress, leftOwner, leftContested);
+    // Update right nexus
+    this.updateNexusMarker(this.rightNexusBarMarker, this.rightNexusStatus, rightProgress, rightOwner, rightContested);
+
+    // Panel border reflects overall state
+    const playerHolds = (leftOwner === 'player' ? 1 : 0) + (rightOwner === 'player' ? 1 : 0);
+    const enemyHolds = (leftOwner === 'enemy' ? 1 : 0) + (rightOwner === 'enemy' ? 1 : 0);
+    if (leftContested || rightContested) {
+      this.nexusPanel.style.borderColor = 'rgba(255, 170, 0, 0.6)';
+    } else if (playerHolds === 2) {
+      this.nexusPanel.style.borderColor = 'rgba(68, 136, 255, 0.6)';
+    } else if (enemyHolds === 2) {
+      this.nexusPanel.style.borderColor = 'rgba(255, 50, 50, 0.6)';
+    } else if (playerHolds > enemyHolds) {
+      this.nexusPanel.style.borderColor = 'rgba(68, 136, 255, 0.3)';
+    } else if (enemyHolds > playerHolds) {
+      this.nexusPanel.style.borderColor = 'rgba(255, 50, 50, 0.3)';
+    } else {
+      this.nexusPanel.style.borderColor = 'rgba(255, 255, 255, 0.2)';
+    }
+  }
+
+  private updateNexusMarker(
+    marker: HTMLDivElement,
+    statusEl: HTMLDivElement,
     progress: number,
     owner: ControlPointOwner,
     contested: boolean,
   ): void {
     // Update marker position (progress -1.0 to +1.0 mapped to 0% to 100%)
     const markerPercent = ((progress + 1.0) / 2.0) * 100;
-    this.controlPointBarMarker.style.left = `${markerPercent}%`;
+    marker.style.left = `${markerPercent}%`;
 
-    // Update marker and bar colors based on progress
+    // Update marker colors based on progress
     if (progress > 0.2) {
-      this.controlPointBarMarker.style.background = '#4488FF';
-      this.controlPointBarMarker.style.boxShadow = '0 0 6px rgba(68, 136, 255, 0.8)';
+      marker.style.background = '#4488FF';
+      marker.style.boxShadow = '0 0 6px rgba(68, 136, 255, 0.8)';
     } else if (progress < -0.2) {
-      this.controlPointBarMarker.style.background = '#FF3333';
-      this.controlPointBarMarker.style.boxShadow = '0 0 6px rgba(255, 50, 50, 0.8)';
+      marker.style.background = '#FF3333';
+      marker.style.boxShadow = '0 0 6px rgba(255, 50, 50, 0.8)';
     } else {
-      this.controlPointBarMarker.style.background = '#FFFFFF';
-      this.controlPointBarMarker.style.boxShadow = '0 0 4px rgba(255, 255, 255, 0.8)';
+      marker.style.background = '#FFFFFF';
+      marker.style.boxShadow = '0 0 4px rgba(255, 255, 255, 0.8)';
     }
 
     // Update status text
     if (contested) {
-      this.controlPointStatus.textContent = 'CONTESTED';
-      this.controlPointStatus.style.color = '#FFAA00';
-      // Pulsing border when contested
-      this.controlPointPanel.style.borderColor = 'rgba(255, 170, 0, 0.6)';
+      statusEl.textContent = 'CONTESTED';
+      statusEl.style.color = '#FFAA00';
     } else if (owner === 'player') {
-      this.controlPointStatus.textContent = 'CONTROLLED';
-      this.controlPointStatus.style.color = '#4488FF';
-      this.controlPointPanel.style.borderColor = 'rgba(68, 136, 255, 0.5)';
+      statusEl.textContent = 'CONTROLLED';
+      statusEl.style.color = '#4488FF';
     } else if (owner === 'enemy') {
-      this.controlPointStatus.textContent = 'ENEMY HELD';
-      this.controlPointStatus.style.color = '#FF3333';
-      this.controlPointPanel.style.borderColor = 'rgba(255, 50, 50, 0.5)';
+      statusEl.textContent = 'ENEMY HELD';
+      statusEl.style.color = '#FF3333';
     } else {
-      // Neutral - show capture direction
       if (progress > 0.05) {
-        this.controlPointStatus.textContent = 'CAPTURING...';
-        this.controlPointStatus.style.color = '#88AAFF';
+        statusEl.textContent = 'CAPTURING...';
+        statusEl.style.color = '#88AAFF';
       } else if (progress < -0.05) {
-        this.controlPointStatus.textContent = 'LOSING...';
-        this.controlPointStatus.style.color = '#FF8888';
+        statusEl.textContent = 'LOSING...';
+        statusEl.style.color = '#FF8888';
       } else {
-        this.controlPointStatus.textContent = 'NEUTRAL';
-        this.controlPointStatus.style.color = '#AAAAAA';
+        statusEl.textContent = 'NEUTRAL';
+        statusEl.style.color = '#AAAAAA';
       }
-      this.controlPointPanel.style.borderColor = 'rgba(255, 255, 255, 0.2)';
     }
   }
 
@@ -708,6 +1053,94 @@ export class HUD {
       this.summonReadyLabel.style.color = '#4488FF';
       this.friendlyTroopsPanel.style.borderColor = 'rgba(68, 136, 255, 0.3)';
     }
+  }
+
+  updateAbilities(
+    holdActive: boolean,
+    holdCooldownRatio: number,
+    holdRemainingRatio: number,
+    holdReady: boolean,
+    overchargeActive: boolean,
+    overchargeCooldownRatio: number,
+    overchargeRemainingRatio: number,
+    overchargeReady: boolean,
+  ): void {
+    // Hold ability
+    if (holdActive) {
+      this.holdCooldownBar.style.width = `${holdRemainingRatio * 100}%`;
+      this.holdCooldownBar.style.background = '#66BBFF';
+      this.holdStatusLabel.textContent = 'ACTIVE';
+      this.holdStatusLabel.style.color = '#66BBFF';
+      this.holdSlot.style.borderColor = 'rgba(102, 187, 255, 0.8)';
+      this.holdSlot.style.boxShadow = '0 0 8px rgba(68, 136, 255, 0.4)';
+    } else if (holdReady) {
+      this.holdCooldownBar.style.width = '100%';
+      this.holdCooldownBar.style.background = '#4488FF';
+      this.holdStatusLabel.textContent = 'READY';
+      this.holdStatusLabel.style.color = '#4488FF';
+      this.holdSlot.style.borderColor = 'rgba(68, 136, 255, 0.6)';
+      this.holdSlot.style.boxShadow = 'none';
+    } else {
+      this.holdCooldownBar.style.width = `${(1 - holdCooldownRatio) * 100}%`;
+      this.holdCooldownBar.style.background = '#333';
+      this.holdStatusLabel.textContent = 'COOLDOWN';
+      this.holdStatusLabel.style.color = '#666';
+      this.holdSlot.style.borderColor = 'rgba(68, 136, 255, 0.2)';
+      this.holdSlot.style.boxShadow = 'none';
+    }
+
+    // Overcharge ability
+    if (overchargeActive) {
+      this.overchargeCooldownBar.style.width = `${overchargeRemainingRatio * 100}%`;
+      this.overchargeCooldownBar.style.background = '#FFAA00';
+      this.overchargeStatusLabel.textContent = 'ACTIVE';
+      this.overchargeStatusLabel.style.color = '#FFAA00';
+      this.overchargeSlot.style.borderColor = 'rgba(255, 170, 0, 0.8)';
+      this.overchargeSlot.style.boxShadow = '0 0 8px rgba(255, 140, 0, 0.4)';
+    } else if (overchargeReady) {
+      this.overchargeCooldownBar.style.width = '100%';
+      this.overchargeCooldownBar.style.background = '#FF8C00';
+      this.overchargeStatusLabel.textContent = 'READY';
+      this.overchargeStatusLabel.style.color = '#FF8C00';
+      this.overchargeSlot.style.borderColor = 'rgba(255, 140, 0, 0.6)';
+      this.overchargeSlot.style.boxShadow = 'none';
+    } else {
+      this.overchargeCooldownBar.style.width = `${(1 - overchargeCooldownRatio) * 100}%`;
+      this.overchargeCooldownBar.style.background = '#333';
+      this.overchargeStatusLabel.textContent = 'COOLDOWN';
+      this.overchargeStatusLabel.style.color = '#666';
+      this.overchargeSlot.style.borderColor = 'rgba(255, 140, 0, 0.2)';
+      this.overchargeSlot.style.boxShadow = 'none';
+    }
+  }
+
+  updateDeployType(unitType: UnitType, canAfford: boolean): void {
+    const config = UNIT_TYPE_CONFIGS[unitType];
+    this.deployTypeLabel.textContent = `[G] ${config.displayName.toUpperCase()} - ${config.spawnCost}R`;
+    this.deployTypeLabel.style.color = canAfford ? '#44FF44' : '#FF3333';
+  }
+
+  updateResources(playerBalance: number): void {
+    this.resourceDisplay.textContent = `RESOURCES: ${playerBalance}`;
+  }
+
+  updateVictoryPoints(playerVP: number, enemyVP: number): void {
+    const playerPercent = Math.min(100, (playerVP / VP_TO_WIN) * 100);
+    const enemyPercent = Math.min(100, (enemyVP / VP_TO_WIN) * 100);
+
+    this.playerVPBar.style.width = `${playerPercent}%`;
+    this.enemyVPBar.style.width = `${enemyPercent}%`;
+
+    // Update the VP numeric labels
+    const vpBarWrapper = this.vpPanel.children[1] as HTMLDivElement;
+    if (vpBarWrapper) {
+      const playerLabel = vpBarWrapper.children[0] as HTMLDivElement;
+      const enemyLabel = vpBarWrapper.children[vpBarWrapper.children.length - 1] as HTMLDivElement;
+      if (playerLabel) playerLabel.textContent = `${playerVP}`;
+      if (enemyLabel) enemyLabel.textContent = `${enemyVP}`;
+    }
+
+    this.vpLabel.textContent = `VICTORY POINTS (${VP_TO_WIN})`;
   }
 
   updateEnemyTitan(

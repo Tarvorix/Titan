@@ -125,7 +125,11 @@ export class ProjectilePool {
         if (!target.isAlive()) continue;
         if (!isHostile(projectile.firedByFaction, target.getFaction())) continue;
 
-        const distance = projectile.mesh.position.distanceTo(target.getPosition());
+        // Use 2D XZ (horizontal) distance — projectiles passing through a target's
+        // vertical column hit regardless of Y offset (critical for tall Titans)
+        const dx = projectile.mesh.position.x - target.getPosition().x;
+        const dz = projectile.mesh.position.z - target.getPosition().z;
+        const distance = Math.sqrt(dx * dx + dz * dz);
         if (distance < target.getRadius() + projectile.radius) {
           hits.push({ target, damage: projectile.damage });
 

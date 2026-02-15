@@ -1,5 +1,17 @@
 import * as THREE from 'three';
-import { InputState, WeaponGroup, WEAPON_GROUPS, MuzzleRefs, Targetable, HeightQuery } from '@/types/index';
+import {
+  InputState,
+  WeaponGroup,
+  WEAPON_GROUPS,
+  MuzzleRefs,
+  Targetable,
+  HeightQuery,
+  LEFT_LANE_X,
+  RIGHT_LANE_X,
+  LANE_HALF_WIDTH,
+  PLAYER_BASE_Z,
+  ENEMY_BASE_Z,
+} from '@/types/index';
 import { Faction } from '@/factions/Faction';
 import { TitanEntity } from '@/titan/TitanEntity';
 import { ProjectilePool } from '@/weapons/ProjectilePool';
@@ -35,10 +47,17 @@ export class AITitanController {
   private beamPool: BeamEffectPool | null = null;
   private getHeightAt: HeightQuery | null = null;
 
-  // Distance thresholds
+  // Distance thresholds with hysteresis to prevent oscillation
   private readonly engageMinDistance = 80;
-  private readonly engageMaxDistance = 300;
+  private readonly engageEnterDistance = 280;  // Enter ENGAGE when closer than this
+  private readonly engageExitDistance = 320;   // Leave ENGAGE (back to ADVANCE) when farther than this
   private readonly retreatHealthThreshold = 0.2;
+
+  // Lane-aware pathfinding
+  private assignedLaneX: number; // X coordinate of assigned lane center
+  private laneWaypoints: THREE.Vector3[]; // Waypoints down the assigned lane toward the player
+  private currentWaypointIndex = 0;
+  private readonly waypointReachDistance = 30; // How close to a waypoint before advancing
 
   // Reusable vectors
   private tempDir = new THREE.Vector3();
@@ -53,6 +72,21 @@ export class AITitanController {
   ) {
     this.titanEntity = titanEntity;
     this.playerPositionRef = playerPosition;
+
+    // Assign lane based on initial spawn position (pick nearest lane)
+    const myPos = this.titanEntity.getPosition();
+    const distToLeft = Math.abs(myPos.x - LEFT_LANE_X);
+    const distToRight = Math.abs(myPos.x - RIGHT_LANE_X);
+    this.assignedLaneX = distToLeft <= distToRight ? LEFT_LANE_X : RIGHT_LANE_X;
+
+    // Build waypoints from enemy base down the lane toward the player base
+    this.laneWaypoints = [
+      new THREE.Vector3(this.assignedLaneX, 0, ENEMY_BASE_Z - 80),
+      new THREE.Vector3(this.assignedLaneX, 0, ENEMY_BASE_Z / 2),
+      new THREE.Vector3(this.assignedLaneX, 0, 0), // Mid-map nexus area
+      new THREE.Vector3(this.assignedLaneX, 0, PLAYER_BASE_Z / 2),
+      new THREE.Vector3(this.assignedLaneX, 0, PLAYER_BASE_Z + 80),
+    ];
   }
 
   setWeaponSystems(
@@ -73,16 +107,21 @@ export class AITitanController {
     const distance = myPos.distanceTo(this.playerPositionRef);
     const hullRatio = this.titanEntity.getHullHealthRatio();
 
-    // State transitions
+    // State transitions with hysteresis to prevent oscillation
     if (hullRatio < this.retreatHealthThreshold) {
       this.state = AIState.RETREAT;
-    } else if (distance > this.engageMaxDistance) {
+    } else if (this.state === AIState.ADVANCE && distance <= this.engageEnterDistance) {
+      this.state = AIState.ENGAGE;
+    } else if (this.state === AIState.ENGAGE && distance > this.engageExitDistance) {
       this.state = AIState.ADVANCE;
-    } else if (distance >= this.engageMinDistance && distance <= this.engageMaxDistance) {
-      this.state = AIState.ENGAGE;
-    } else if (distance < this.engageMinDistance) {
-      // Too close — back up a bit while still engaging
-      this.state = AIState.ENGAGE;
+    } else if (this.state === AIState.RETREAT && hullRatio >= this.retreatHealthThreshold + 0.1) {
+      // Recover from retreat with a small buffer
+      this.state = distance <= this.engageEnterDistance ? AIState.ENGAGE : AIState.ADVANCE;
+    }
+
+    // Check lane switching during ADVANCE only (don't switch mid-combat)
+    if (this.state === AIState.ADVANCE) {
+      this.checkLaneSwitch(this.playerPositionRef);
     }
 
     // Update strafe timer
@@ -114,14 +153,31 @@ export class AITitanController {
       cycleTargetNext: false,
       cycleTargetPrev: false,
       summonTroops: false,
+      lockTarget: false,
+      cycleUnitType: false,
+      // AI does not use tactical mode
+      toggleTactical: false,
+      tacticalMode: false,
+      tacticalClick: null,
+      orderHotkey: null,
+      // AI does not use player abilities
+      activateHold: false,
+      activateOvercharge: false,
     };
 
     switch (this.state) {
       case AIState.ADVANCE:
-        input.moveForward = true;
+        this.advanceAlongLane(input, myPos);
         break;
 
-      case AIState.ENGAGE:
+      case AIState.ENGAGE: {
+        // Check lane boundary before strafing — reverse if near edge
+        const laneEdgeDist = LANE_HALF_WIDTH - Math.abs(myPos.x - this.assignedLaneX);
+        if (laneEdgeDist < 10) {
+          // Near edge — strafe toward lane center instead of continuing outward
+          this.strafeDirection = myPos.x > this.assignedLaneX ? -1 : 1;
+        }
+
         // Strafe while in range
         if (this.strafeDirection > 0) {
           input.moveLeft = true;
@@ -137,11 +193,12 @@ export class AITitanController {
         // Fire weapons when in range
         input.fire = true;
         break;
+      }
 
       case AIState.RETREAT:
         input.moveBackward = true;
         // Still fire while retreating if in range
-        if (distance <= this.engageMaxDistance) {
+        if (distance <= this.engageExitDistance) {
           input.fire = true;
         }
         break;
@@ -175,6 +232,66 @@ export class AITitanController {
     return input;
   }
 
+  /**
+   * Navigate down the assigned lane toward the player.
+   * Sets movement direction toward the current waypoint,
+   * advancing to the next waypoint when close enough.
+   */
+  private advanceAlongLane(input: InputState, myPos: THREE.Vector3): void {
+    // Advance waypoint index if we're close enough to current waypoint
+    if (this.currentWaypointIndex < this.laneWaypoints.length) {
+      const wp = this.laneWaypoints[this.currentWaypointIndex];
+      const distToWp = Math.sqrt(
+        (myPos.x - wp.x) ** 2 + (myPos.z - wp.z) ** 2,
+      );
+      if (distToWp < this.waypointReachDistance) {
+        this.currentWaypointIndex = Math.min(
+          this.currentWaypointIndex + 1,
+          this.laneWaypoints.length - 1,
+        );
+      }
+    }
+
+    // Navigate toward current waypoint
+    const target = this.laneWaypoints[this.currentWaypointIndex];
+    const dx = target.x - myPos.x;
+    const dz = target.z - myPos.z;
+    const targetAngle = Math.atan2(dx, dz);
+
+    // Override aimYaw to face movement direction while advancing
+    input.aimYaw = targetAngle;
+    input.moveForward = true;
+  }
+
+  /**
+   * Check if the player has moved to the other lane and switch lanes to follow.
+   * Only called during ADVANCE state to avoid lane switching mid-combat.
+   */
+  private checkLaneSwitch(playerPos: THREE.Vector3): void {
+    const playerDistLeft = Math.abs(playerPos.x - LEFT_LANE_X);
+    const playerDistRight = Math.abs(playerPos.x - RIGHT_LANE_X);
+    const playerLaneX = playerDistLeft < playerDistRight ? LEFT_LANE_X : RIGHT_LANE_X;
+
+    if (playerLaneX !== this.assignedLaneX) {
+      this.assignedLaneX = playerLaneX;
+      this.rebuildWaypoints();
+      this.currentWaypointIndex = 0;
+    }
+  }
+
+  /**
+   * Rebuild lane waypoints for the currently assigned lane.
+   */
+  private rebuildWaypoints(): void {
+    this.laneWaypoints = [
+      new THREE.Vector3(this.assignedLaneX, 0, ENEMY_BASE_Z - 80),
+      new THREE.Vector3(this.assignedLaneX, 0, ENEMY_BASE_Z / 2),
+      new THREE.Vector3(this.assignedLaneX, 0, 0),
+      new THREE.Vector3(this.assignedLaneX, 0, PLAYER_BASE_Z / 2),
+      new THREE.Vector3(this.assignedLaneX, 0, PLAYER_BASE_Z + 80),
+    ];
+  }
+
   private fireWeapons(deltaTime: number, playerTargetable?: Targetable): void {
     // Try to fire current weapon group if off cooldown
     const group = this.currentWeaponGroup;
@@ -183,9 +300,8 @@ export class AITitanController {
     const config = WEAPON_GROUPS[group];
     const muzzles = this.titanEntity.model.getMuzzles();
 
-    // Aim at player position (center mass)
+    // Aim at player position (same as collision check position)
     const aimPoint = this.playerPositionRef.clone();
-    aimPoint.y += 25; // Aim at player Titan center mass
 
     if (config.isBeam) {
       this.fireBeamGroup(config, muzzles, aimPoint, playerTargetable);
@@ -194,6 +310,22 @@ export class AITitanController {
     }
 
     this.cooldowns[group] = config.cooldown;
+  }
+
+  /**
+   * Returns whether the AI wants Aura of Dread active.
+   * ENGAGE: both auras active. RETREAT: dread only.
+   */
+  getDreadDesired(): boolean {
+    return this.state === AIState.ENGAGE || this.state === AIState.RETREAT;
+  }
+
+  /**
+   * Returns whether the AI wants Aura of Courage active.
+   * ENGAGE: both auras active. ADVANCE: courage only.
+   */
+  getCourageDesired(): boolean {
+    return this.state === AIState.ENGAGE || this.state === AIState.ADVANCE;
   }
 
   private fireBeamGroup(
@@ -231,7 +363,10 @@ export class AITitanController {
             .multiplyScalar(projLength)
             .add(this.tempOrigin);
 
-          const perpDist = this.tempClosest.distanceTo(targetPos);
+          // Use 2D XZ perpendicular distance (ignores Y offset for tall targets)
+          const pdx = this.tempClosest.x - targetPos.x;
+          const pdz = this.tempClosest.z - targetPos.z;
+          const perpDist = Math.sqrt(pdx * pdx + pdz * pdz);
 
           // Hit if within target radius + beam thickness tolerance
           if (perpDist <= targetRadius + 1.5) {
